@@ -1,0 +1,31 @@
+[package]
+name = "typedrill"
+version = "0.2.0"
+edition = "2021"
+authors = ["ophiocus <csantanad@gmail.com>"]
+description = "Private typing trainer: forward-timed, re-runnable exercises, per-key diagnosis, and drills built from your own weak spots"
+license = "MIT"
+
+[dependencies]
+eframe = { version = "0.28", default-features = false, features = ["default_fonts", "glow", "persistence"] }
+egui = "0.28"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "5"
+rfd = "0.14"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+
+[build-dependencies]
+winres = "0.1"
+
+[package.metadata.wix]
+upgrade-guid = "AA9FAE59-1E82-417A-BCC4-A3B4DB3F46A5"
+path-guid    = "154BC302-DFF2-41F6-A402-5A4C17C45CA5"
+license      = false
+eula         = false
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
