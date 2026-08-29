@@ -2,20 +2,23 @@
 #  Release — build the MSI on a version tag and publish it.
 # ──────────────────────────────────────────────────────────────────────────
 #
-#  This is the other half of the self-update in src/git_update.rs: the app
-#  polls the latest GitHub release and downloads its .msi, so a release must
-#  actually carry one. No tag, no release, no installer.
+#  This is the other half of the skeleton's self-update: the app polls the
+#  latest GitHub release and downloads its .msi, so a release must actually
+#  carry one. No tag, no release, no installer — this workflow does nothing
+#  at all until a `v*` tag is pushed, which is the single most common reason
+#  a freshly minted app turns out not to be installable.
 #
 #  To ship:
 #      1. bump `version` in Cargo.toml
 #      2. add the section to CHANGELOG.md
 #      3. git tag vX.Y.Z && git push origin vX.Y.Z
 #
-#  The tag/Cargo.toml check below fails the build rather than publishing a
-#  release whose MSI reports a different version than its tag.
+#  Nothing here is project-specific: `scripts/new_app.ps1` copies .github
+#  verbatim without token substitution, so the binary name is read out of
+#  Cargo.toml at build time rather than baked in.
 #
 #  KEEP IN SYNC WITH .github/workflows/ci.yml — the toolchain pin, its
-#  components, and the three gate commands must match, or CI green means
+#  components, and the three gate commands must match, or a green CI means
 #  nothing at tag-push time. See the comment block at the top of ci.yml.
 # ──────────────────────────────────────────────────────────────────────────
 
@@ -33,17 +36,20 @@ jobs:
     runs-on: windows-latest
     steps:
       # fetch-depth: 0 because build.rs stamps APP_VERSION from
-      # `git describe --tags`. A shallow checkout leaves it falling back to
-      # the Cargo version, which is usually right but silently so.
+      # `git describe --tags`. A shallow checkout leaves it silently falling
+      # back to the Cargo version.
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
       # Pinned, not `@stable`, so a lint that only exists on a newer
-      # toolchain cannot fail at tag-push time after CI went green. Bump
-      # deliberately, in both workflows at once. Versioned tags ship only the
-      # bare compiler, so rustfmt and clippy must be requested explicitly —
-      # omitting them is a documented way to burn a version number.
+      # toolchain cannot fail at tag-push time after CI went green — by then
+      # the tag is public and the version number is spent. Bump deliberately,
+      # in both workflows at once.
+      #
+      # Versioned toolchain tags ship only the bare compiler, so rustfmt and
+      # clippy must be requested explicitly. Omitting them silently skips
+      # every gate below.
       #
       # KEEP IN SYNC WITH ci.yml.
       - uses: dtolnay/rust-toolchain@1.93.1
@@ -68,10 +74,10 @@ jobs:
         run: cargo fmt --check
 
       - name: cargo clippy
-        run: cargo clippy --release --all-targets -- -D warnings
+        run: cargo clippy --workspace --release --all-targets -- -D warnings
 
       - name: cargo test
-        run: cargo test --release
+        run: cargo test --workspace --release
 
       - name: Build release
         run: cargo build --release
@@ -89,9 +95,9 @@ jobs:
         if: steps.wix-cache.outputs.cache-hit != 'true'
         run: cargo install cargo-wix
 
-      # Portable WiX 3.11 binaries rather than `choco install wixtoolset`:
-      # pinned to an exact release, no package-manager indirection, and
-      # roughly a minute faster than the choco path.
+      # Portable WiX 3.11 binaries pinned to an exact release, rather than
+      # `choco install wixtoolset`: no package-manager indirection, no
+      # version drift, and roughly a minute faster.
       - name: Download WiX 3.11 portable binaries
         shell: pwsh
         run: |
@@ -104,28 +110,46 @@ jobs:
 
       # cargo-wix defines -dVersion from Cargo.toml itself; passing our own
       # collides with candle.exe (CNDL0288).
+      #
+      # `-p` is not optional-by-taste: the moment an app grows a second
+      # crate and the root becomes a workspace, bare `cargo wix` fails with
+      # "Workspace detected. Please pass a package name." Passing it always
+      # means that growth never breaks the release.
       - name: Build MSI installer
-        run: cargo wix --nocapture
-
-      - name: SHA-256 checksums
         shell: pwsh
         run: |
-          Get-ChildItem target/wix/*.msi | ForEach-Object {
+          $name = (Select-String -Path Cargo.toml -Pattern '^name = "(.*)"' | Select-Object -First 1).Matches.Groups[1].Value
+          cargo wix -p $name --nocapture
+
+      # Stage everything under dist/ so the release job needs no knowledge of
+      # this project's binary name. Reads the crate name from Cargo.toml.
+      #
+      # Each artefact also gets a `<file>.sha256` sidecar alongside the
+      # combined SHA256SUMS.txt. The sidecar is what an in-app updater can
+      # fetch next to the .msi to verify the download *before* handing it to
+      # an elevated msiexec — a combined manifest is for humans, a sidecar is
+      # for the updater. Keep the "<hash>  <name>" shape: a verifier takes
+      # the first whitespace-separated token.
+      - name: Stage artefacts
+        shell: pwsh
+        run: |
+          $name = (Select-String -Path Cargo.toml -Pattern '^name = "(.*)"' | Select-Object -First 1).Matches.Groups[1].Value
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          Copy-Item "target/release/$name.exe" dist/
+          Copy-Item target/wix/*.msi dist/
+          Get-ChildItem dist/* -Include *.msi,*.exe | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            Set-Content -Path "$($_.FullName).sha256" -Value "$h  $($_.Name)" -NoNewline
+          }
+          Get-ChildItem dist/* -Include *.msi,*.exe | ForEach-Object {
             (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower() + "  " + $_.Name
-          } | Set-Content target/wix/SHA256SUMS.txt
-          Get-Content target/wix/SHA256SUMS.txt
+          } | Set-Content dist/SHA256SUMS.txt
+          Get-ChildItem dist | Format-Table Name, Length
 
       - uses: actions/upload-artifact@v5
         with:
-          name: typedrill-windows-msi
-          path: |
-            target/wix/*.msi
-            target/wix/SHA256SUMS.txt
-
-      - uses: actions/upload-artifact@v5
-        with:
-          name: typedrill-windows
-          path: target/release/typedrill.exe
+          name: windows-release
+          path: dist/*
 
   release:
     needs: [build-windows]
@@ -133,13 +157,11 @@ jobs:
     steps:
       - uses: actions/download-artifact@v5
         with:
-          path: artifacts
+          name: windows-release
+          path: dist
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            artifacts/typedrill-windows/typedrill.exe
-            artifacts/typedrill-windows-msi/*.msi
-            artifacts/typedrill-windows-msi/SHA256SUMS.txt
+          files: dist/*
           generate_release_notes: true
