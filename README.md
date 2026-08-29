@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/banner.jpg" alt="TypeDrill" width="100%"/>
+</p>
+
 # TypeDrill
 
 A private typing trainer that scores you the way an employment assessment
