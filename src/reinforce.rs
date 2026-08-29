@@ -314,4 +314,3 @@ mod tests {
         assert_eq!(seeds_from(&w, MAX_SEEDS).len(), MAX_SEEDS);
     }
 }
-

@@ -76,7 +76,8 @@ rained down like confetti, blanketing the ground in a crisp, colorful carpet.",
         title: "The letter",
         focus: "Long sentences, heavy comma load. Punctuation under pace.",
         group: Group::Prose,
-        text: "The letter arrived on a Tuesday, which struck her as unremarkable until she read it \
+        text:
+            "The letter arrived on a Tuesday, which struck her as unremarkable until she read it \
 twice. The handwriting belonged to someone who had not written to her in eleven years, and the \
 return address was a town she had driven through once without stopping. She set it on the kitchen \
 table and made coffee she did not want, because the ordinary motions of the morning felt like the \
@@ -394,7 +395,11 @@ mod tests {
                 "{} has edge whitespace",
                 e.id
             );
-            assert!(!e.title.is_empty() && !e.focus.is_empty(), "{} is undescribed", e.id);
+            assert!(
+                !e.title.is_empty() && !e.focus.is_empty(),
+                "{} is undescribed",
+                e.id
+            );
             assert!(
                 e.text.is_ascii(),
                 "{} contains a non-ASCII character no keyboard drill should need",
@@ -418,24 +423,41 @@ mod tests {
     #[test]
     fn both_groups_are_populated() {
         assert!(ENTRIES.iter().filter(|e| e.group == Group::Prose).count() >= 5);
-        assert!(ENTRIES.iter().filter(|e| e.group == Group::Placement).count() >= 12);
+        assert!(
+            ENTRIES
+                .iter()
+                .filter(|e| e.group == Group::Placement)
+                .count()
+                >= 12
+        );
     }
 
     #[test]
     fn placement_drills_carry_the_characters_they_claim_to_train() {
         let t = |id: &str| find(id).text;
         assert!(
-            t("place-numbers").chars().filter(|c| c.is_ascii_digit()).count() > 80,
+            t("place-numbers")
+                .chars()
+                .filter(|c| c.is_ascii_digit())
+                .count()
+                > 80,
             "the number drill barely has numbers in it"
         );
         for c in ['$', '%', '&', '#', '@', '+', '_'] {
             assert!(t("place-symbols").contains(c), "symbol drill lacks {c}");
         }
         for c in [';', ':', '"', '?', '-', '\'', '!'] {
-            assert!(t("place-punctuation").contains(c), "punctuation drill lacks {c}");
+            assert!(
+                t("place-punctuation").contains(c),
+                "punctuation drill lacks {c}"
+            );
         }
         assert!(
-            t("place-shift").chars().filter(|c| c.is_uppercase()).count() > 60,
+            t("place-shift")
+                .chars()
+                .filter(|c| c.is_uppercase())
+                .count()
+                > 60,
             "the shift drill barely uses shift"
         );
     }

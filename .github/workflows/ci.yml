@@ -1,0 +1,94 @@
+# ──────────────────────────────────────────────────────────────────────────
+#  CI — gates only. No build, no MSI, no release artefacts.
+# ──────────────────────────────────────────────────────────────────────────
+#
+#  Why this exists separately from release.yml:
+#
+#  release.yml runs the same three gates inline before the MSI build, but
+#  only on tag-push. That is too late. A lint that fires on CI's toolchain
+#  but not the local one, or a versioned toolchain pin that silently ships
+#  without clippy, fails at the moment you are trying to ship — and burns a
+#  version number, because the tag is already public.
+#
+#  This workflow runs the gates on PR and push-to-master so that drift
+#  surfaces at edit time instead.
+#
+#  ─────────────────────────────────────────────────────────────────────
+#  KEEP IN SYNC WITH release.yml
+#  ─────────────────────────────────────────────────────────────────────
+#
+#  Three things must stay aligned across both files or the gate is
+#  pointless:
+#
+#    1. Toolchain pin. Both use dtolnay/rust-toolchain@<X.Y.Z> at the
+#       same version. Diverge and CI passes on toolchain A while the
+#       ship-time gate runs on B — the exact drift this prevents.
+#    2. Components. Both declare `components: rustfmt, clippy`. A
+#       versioned tag ships only the bare compiler without them.
+#    3. Gate command list — the same three commands in both files:
+#         cargo fmt --check
+#         cargo clippy --release --all-targets -- -D warnings
+#         cargo test --release
+#
+#  No reusable-workflow indirection on purpose: it would move the sync
+#  problem from two gate lists to two callers plus a callee, and add
+#  runner spin-up to every release. The duplication is three commands;
+#  this comment is the discipline.
+#
+#  The pin is 1.93.1 because that is the toolchain this project is
+#  developed on, and the whole point is that CI and the desk agree. Bump
+#  it deliberately, in both files, after the new toolchain passes locally.
+# ──────────────────────────────────────────────────────────────────────────
+
+name: CI
+
+on:
+  pull_request:
+    branches: [master]
+    paths-ignore:
+      - "**.md"
+      - "assets/**"
+      - ".gitignore"
+  push:
+    branches: [master]
+    paths-ignore:
+      - "**.md"
+      - "assets/**"
+      - ".gitignore"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Cancel in-flight runs on the same ref when a newer commit arrives.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gates:
+    # windows-latest matches release.yml. Linux runners would be cheaper and
+    # the application code is portable, but gate-on-Linux / ship-on-Windows
+    # reintroduces the cross-platform drift this is meant to eliminate —
+    # build.rs has a cfg(target_os = "windows") block, and the app is a
+    # Windows desktop binary.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # KEEP IN SYNC WITH release.yml: pin + components.
+      - uses: dtolnay/rust-toolchain@1.93.1
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      # KEEP IN SYNC WITH release.yml: gate command list.
+      - name: cargo fmt --check
+        run: cargo fmt --check
+
+      - name: cargo clippy
+        run: cargo clippy --release --all-targets -- -D warnings
+
+      - name: cargo test
+        run: cargo test --release

@@ -230,7 +230,9 @@ impl Drill {
         let index = self.typed.len();
         if index < self.target.len() {
             let at = self.elapsed();
-            let gap = self.last_at.map(|prev| at.saturating_sub(prev).min(LATENCY_CAP));
+            let gap = self
+                .last_at
+                .map(|prev| at.saturating_sub(prev).min(LATENCY_CAP));
             self.last_at = Some(at);
             let expected = self.target[index];
             self.events.push(Keystroke {
@@ -395,7 +397,11 @@ mod tests {
         assert_eq!(d.phase, Phase::Finished);
         assert!(d.completed, "a finished passage is a completed run");
         let frozen = d.elapsed();
-        assert_eq!(d.elapsed(), frozen, "the clock kept moving after the run ended");
+        assert_eq!(
+            d.elapsed(),
+            frozen,
+            "the clock kept moving after the run ended"
+        );
     }
 
     #[test]
@@ -464,10 +470,16 @@ mod tests {
         assert!(c.projected_total().is_none(), "countdowns do not project");
 
         let mut f = forward("abcdefgh");
-        assert!(f.projected_total().is_none(), "nothing typed, nothing to project");
+        assert!(
+            f.projected_total().is_none(),
+            "nothing typed, nothing to project"
+        );
         f.push('a');
         let p = f.projected_total().expect("a started forward run projects");
-        assert!(p >= f.elapsed(), "the projection cannot be shorter than the time already spent");
+        assert!(
+            p >= f.elapsed(),
+            "the projection cannot be shorter than the time already spent"
+        );
     }
 
     #[test]

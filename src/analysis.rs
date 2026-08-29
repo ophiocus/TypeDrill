@@ -450,8 +450,8 @@ pub fn syllables(word: &str) -> Vec<String> {
         let start_b = w[1].0;
         let consonants = start_b.saturating_sub(end_a);
         let cut = match consonants {
-            0 | 1 => end_a,     // v-cv
-            _ => end_a + 1,     // vc-cv
+            0 | 1 => end_a, // v-cv
+            _ => end_a + 1, // vc-cv
         };
         if cut > 0 && cut < chars.len() && cuts.last() != Some(&cut) {
             cuts.push(cut);
@@ -517,7 +517,7 @@ mod tests {
         assert!(seg.cluster_of[0].is_some()); // 't'
         assert!(seg.cluster_of[3].is_none()); // space
         assert!(seg.cluster_of[10].is_none()); // '.'
-        // "win" and "dow" are distinct clusters.
+                                               // "win" and "dow" are distinct clusters.
         assert_ne!(seg.cluster_of[4], seg.cluster_of[7]);
     }
 
@@ -593,7 +593,10 @@ mod tests {
 
     #[test]
     fn a_clean_fast_run_reports_no_weaknesses() {
-        let d = run("the quick brown fox jumps over it", "the quick brown fox jumps over it");
+        let d = run(
+            "the quick brown fox jumps over it",
+            "the quick brown fox jumps over it",
+        );
         let r = analyse(&d);
         assert!(r.weaknesses(5).is_empty());
     }

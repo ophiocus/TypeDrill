@@ -188,8 +188,7 @@ impl TypedrillApp {
             return;
         }
         let report = analysis::analyse(&self.drill);
-        let worth_keeping =
-            self.drill.completed || self.drill.events.len() >= MIN_EVENTS_TO_LEARN;
+        let worth_keeping = self.drill.completed || self.drill.events.len() >= MIN_EVENTS_TO_LEARN;
 
         if self.drill.events.len() >= MIN_EVENTS_TO_LEARN {
             self.profile.absorb(&report);
@@ -212,8 +211,7 @@ impl TypedrillApp {
             self.verdict = Verdict {
                 previous_best,
                 completed: self.drill.completed,
-                is_record: self.drill.completed
-                    && previous_best.is_none_or(|b| seconds < b),
+                is_record: self.drill.completed && previous_best.is_none_or(|b| seconds < b),
                 delta: previous_best
                     .filter(|_| self.drill.completed)
                     .map(|b| b - seconds),
@@ -516,7 +514,9 @@ impl TypedrillApp {
                     .strong(),
             );
             let line = match (self.verdict.is_record, self.verdict.delta) {
-                (true, None) => "First completion of this exercise. That is the time to beat.".to_string(),
+                (true, None) => {
+                    "First completion of this exercise. That is the time to beat.".to_string()
+                }
                 (true, Some(d)) => format!(
                     "New best — {} faster than your previous {}.",
                     library::format_time(d.abs()),
@@ -714,11 +714,7 @@ impl TypedrillApp {
                             egui::RichText::new(&ex.title).strong()
                         };
                         ui.label(title);
-                        ui.label(
-                            egui::RichText::new(&ex.focus)
-                                .small()
-                                .color(weak),
-                        );
+                        ui.label(egui::RichText::new(&ex.focus).small().color(weak));
                         ui.label(
                             egui::RichText::new(match ex.best() {
                                 Some(a) => format!("best {}", library::format_time(a.seconds)),
@@ -895,7 +891,10 @@ impl eframe::App for TypedrillApp {
                     }
                 });
                 ui.menu_button("View", |ui| {
-                    if ui.checkbox(&mut self.config.dark_mode, "Dark mode").changed() {
+                    if ui
+                        .checkbox(&mut self.config.dark_mode, "Dark mode")
+                        .changed()
+                    {
                         ctx.set_visuals(if self.config.dark_mode {
                             egui::Visuals::dark()
                         } else {
