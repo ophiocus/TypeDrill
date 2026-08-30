@@ -1,6 +1,6 @@
 [package]
 name = "typedrill"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 authors = ["ophiocus <csantanad@gmail.com>"]
 description = "Private typing trainer: forward-timed, re-runnable exercises, per-key diagnosis, and drills built from your own weak spots"

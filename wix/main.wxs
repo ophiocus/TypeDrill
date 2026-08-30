@@ -31,7 +31,7 @@
 
         <Package Id='*'
             Keywords='Installer'
-            Description='Private one-minute typing speed drill with WPM and accuracy scoring'
+            Description='Private typing trainer: forward-timed, re-runnable exercises, per-key diagnosis'
             Manufacturer='ophiocus'
             InstallerVersion='450'
             Languages='1033'
@@ -73,10 +73,34 @@
                         </Component>
                     </Directory>
 
+                    <!--
+                      The Start menu shortcut is what makes the app findable by
+                      typing its name into Windows Search. Start search enumerates
+                      the Start Menu Programs folders; a Desktop shortcut and a
+                      PATH entry do not appear there, so without this an installed
+                      app is invisible to the way people actually launch things.
+                    -->
+                    <Component Id='StartMenuShortcut' Guid='FB1C9AAD-FE7A-4D9B-AEBF-B223F5ADBF74'>
+                        <Shortcut Id='StartMenuShortcut'
+                            Name='TypeDrill'
+                            Description='Private typing trainer: forward-timed, re-runnable exercises, per-key diagnosis'
+                            Directory='ProgramMenuFolder'
+                            Target='[Bin]typedrill.exe'
+                            WorkingDirectory='Bin'
+                            Icon='ProductICO' />
+                        <!-- ICE43: a non-advertised shortcut needs an HKCU keypath. -->
+                        <RegistryValue Root='HKCU'
+                            Key='Software\ophiocus\TypeDrill'
+                            Name='StartMenuShortcut'
+                            Type='integer'
+                            Value='1'
+                            KeyPath='yes' />
+                    </Component>
+
                     <Component Id='DesktopShortcut' Guid='770387A3-E398-4AF8-84D3-125DB1C856FD'>
                         <Shortcut Id='DesktopShortcut'
                             Name='TypeDrill'
-                            Description='Private one-minute typing speed drill with WPM and accuracy scoring'
+                            Description='Private typing trainer: forward-timed, re-runnable exercises, per-key diagnosis'
                             Directory='DesktopFolder'
                             Target='[Bin]typedrill.exe'
                             WorkingDirectory='Bin'
@@ -90,6 +114,7 @@
                     </Component>
                 </Directory>
             </Directory>
+            <Directory Id='ProgramMenuFolder' Name='Programs' />
             <Directory Id='DesktopFolder' Name='Desktop' />
         </Directory>
 
@@ -103,6 +128,7 @@
             Display='expand'
             Absent='disallow'>
             <ComponentRef Id='binary0'/>
+            <ComponentRef Id='StartMenuShortcut'/>
             <ComponentRef Id='DesktopShortcut'/>
 
             <Feature

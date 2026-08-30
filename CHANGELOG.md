@@ -8,6 +8,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); thi
 
 (Nothing yet.)
 
+## [0.2.1] — 2026-08-29
+
+Findability and identity. No application code changed.
+
+### Added — Start menu shortcut
+
+The installer created a Desktop shortcut and a PATH entry, but nothing in the Start Menu Programs folder. The app therefore never appeared under Start › All apps and could not be pinned from there.
+
+- `wix/main.wxs` gained a `StartMenuShortcut` component targeting `ProgramMenuFolder`, alongside the existing Desktop one. Verified against the built MSI's `Shortcut` table rather than assumed.
+- Worth being precise about what this does and does not fix: the Desktop shortcut alone was already enough for Windows Search to find the app, because Search indexes the Desktop. What was actually missing was the app-list entry.
+
+### Added — logo and application icon
+
+- `assets/logo.png` — a 1024×1024 mark: a mechanical keycap with a mint keytop and a chevron cut into it, reading as both a keystroke and a forward sweep.
+- `assets/icon.ico` rebuilt from it with seven sizes — 16, 24, 32, 48, 64, 128, 256. Windows selects the nearest available size rather than rescaling one bitmap, so shipping only a large frame is what makes an icon look soft in the taskbar and file lists.
+- The outer corners are cut to transparency so the icon does not read as a black tile against a dark taskbar.
+
+### Fixed
+
+- The MSI's Description and both shortcut descriptions still read "Private one-minute typing speed drill", which stopped being true in 0.2.0 when the drill became forward-timed. It is the text Windows shows on shortcut hover and in file properties.
+
 ## [0.2.0] — 2026-08-28
 
 The release that turns TypeDrill from a scoreboard into a trainer: drills are timed *forward*, and every exercise is a durable, re-runnable thing with its own history.
