@@ -8,6 +8,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); thi
 
 (Nothing yet.)
 
+## [0.2.2] — 2026-08-30
+
+### Fixed — focus lost on the first keystroke of a forward-timed run
+
+The input field dropped keyboard focus the moment a forward-timed run started, and typing went nowhere until the field was clicked again.
+
+Cause: the pace-projection line ("on this pace the passage finishes around…") only exists once something has been typed, and it renders above the input field. The field had no explicit ID, so egui derived one from widget order — the label popping in shifted that order, the field became a "different" widget, and focus (tracked by ID) evaporated. Countdown runs have no projection line, which is why only forward timing was affected.
+
+- The field now carries an explicit `id_source`, so its identity no longer depends on what appears above it.
+- The projection line renders from the start of a forward run, showing the character count and "the clock starts on your first keystroke" until there is a pace to project — so the layout no longer jumps under the typist's eyes at the worst possible moment.
+
 ## [0.2.1] — 2026-08-29
 
 Findability and identity. No application code changed.

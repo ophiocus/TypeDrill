@@ -377,15 +377,27 @@ impl TypedrillApp {
             ui.add_space(8.0);
             let bar = egui::ProgressBar::new(self.drill.progress()).desired_height(6.0);
             ui.add(bar);
-            if let Some(p) = self.drill.projected_total() {
-                ui.label(
-                    egui::RichText::new(format!(
+            // This line always renders in forward mode, with pre-start text
+            // before the projection exists. Popping into existence on the
+            // first keystroke would shift the layout under the typist's eyes
+            // at the worst possible moment (and shifted every auto ID below
+            // it, which is what used to knock focus out of the input field).
+            if self.config.timing.is_forward() {
+                let line = match self.drill.projected_total() {
+                    Some(p) => format!(
                         "{} characters to go — on this pace the passage finishes around {}.",
                         self.drill.remaining_chars(),
                         library::format_time(p.as_secs_f64())
-                    ))
-                    .small()
-                    .color(ui.visuals().weak_text_color()),
+                    ),
+                    None => format!(
+                        "{} characters. The clock starts on your first keystroke.",
+                        self.drill.remaining_chars()
+                    ),
+                };
+                ui.label(
+                    egui::RichText::new(line)
+                        .small()
+                        .color(ui.visuals().weak_text_color()),
                 );
             }
         }
@@ -992,8 +1004,15 @@ impl eframe::App for TypedrillApp {
                         }
                     });
                 } else {
+                    // The explicit id_source is load-bearing. Without it the
+                    // field's identity derives from widget order, and any
+                    // widget appearing above it mid-run (the pace projection
+                    // shows up one frame after the first keystroke) shifts
+                    // that order — egui then sees a "new" field and drops
+                    // keyboard focus exactly as the typist starts typing.
                     let field = ui.add(
                         egui::TextEdit::multiline(&mut self.input)
+                            .id_source("drill_input")
                             .desired_width(f32::INFINITY)
                             .desired_rows(3)
                             .font(egui::FontId::monospace(16.0))
