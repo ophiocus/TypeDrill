@@ -8,6 +8,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); thi
 
 (Nothing yet.)
 
+## [0.3.0] — 2026-08-30
+
+The release that makes "exercise" mean more than "passage": modes are a first-class concept, KPIs are a shared contract every mode implements, and the passage copy becomes one mode among three.
+
+### Added — exercise modes (`session.rs`, `kpi.rs`, `clock.rs`)
+
+- **Mode menu**: Passage copy / Bag of words / Sudden death. Any library exercise runs in any mode — the mode is a run style applied to the stored text, so the library, its history and the reinforcement generator are untouched.
+- **KPIs are a trait** (`kpi.rs`). Each mode implements the primitives — what was typed, what was correct, how long it took — and net WPM, gross WPM, accuracy and progress are *provided methods* computed once from those primitives under the 5-chars-per-word convention. A mode cannot have its own opinion about what a WPM is; the stats row, results screen and recorded attempts read `&dyn Kpis` and never a concrete mode.
+- **The run clock is shared** (`clock.rs`): starts on the first keystroke, freezes exactly at a countdown's limit, caps inter-keystroke gaps, stays frozen once finished. Extracted from `Drill` so new modes cannot fork the subtle timing behaviour; `Drill` itself now runs on it, under its original tests.
+- **Diagnosis is mode-agnostic**: `analyse()` now takes a `RunInput` — flat target, keystroke events, totals — so the weak-spot profile learns from word bags and sudden deaths exactly as from passages, and reinforcement drills train what *any* mode exposed.
+- Attempts record their mode, and **records are per mode** — a word bag types no spaces, so its times are not comparable to a passage's. Legacy attempts load as passage copies. The results screen names the mode in the verdict ("New bag of words best…") and the history table gains a mode column.
+
+### Added — Bag of words (`wordbag.rs`)
+
+One word at a time, in 46pt type; type it correctly in full to reveal the next. No read-ahead — the eyes get the motor run and nothing else.
+
+- The word *set* is fixed per exercise (distinct words drawn deterministically from its text, surrounding punctuation stripped, inner apostrophes and hyphens kept, ≥3 chars, capped at 24) so the total work is constant and completion times stay comparable. Only the *order* shuffles per run — dependency-free Fisher-Yates over an LCG — so the hands cannot learn the sequence instead of the words.
+- Wrong characters stand until backspaced, exactly as in a passage; a full-but-wrong word accepts nothing further. Spaces are never typed, so they are not counted.
+- Events index into the bag's flat joined target, so syllable attribution and the confusion table work across the whole bag — covered by a test that maps every event back into the flat target.
+
+### Added — Sudden death (`strict.rs`)
+
+The passage copy with no forgiveness: the first wrong keystroke ends the run where it happened, and only a perfect run completes. The results screen names the character the run died on. Deliberately a thin wrapper over `Drill` — target handling, events, clock and KPI arithmetic are all the inner drill's; the death is one `if`. It is the template for how cheap a mode should be when the shared pieces are pulled out properly.
+
+### Internal
+
+- 60 → 91 tests. The one-field input model drives every mode through a session "echo" contract: the field is diffed against what the mode says it should contain, which is how the same widget echoes a passage and clears on every word-bag reveal.
+
 ## [0.2.2] — 2026-08-30
 
 ### Fixed — focus lost on the first keystroke of a forward-timed run

@@ -1,4 +1,5 @@
 use crate::drill::Timing;
+use crate::session::Mode;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -40,6 +41,10 @@ pub struct Config {
     /// How runs are timed. Forward by default — see [`Timing`].
     #[serde(default)]
     pub timing: Timing,
+    /// Which exercise mode runs start in. Passage copy by default; configs
+    /// written before modes existed load unchanged.
+    #[serde(default)]
+    pub mode: Mode,
     /// Countdown length, in seconds, for when [`Timing::Countdown`] is chosen.
     /// Remembered separately so switching to countdown and back does not lose
     /// the duration you picked.
@@ -63,6 +68,7 @@ impl Default for Config {
             dark_mode: true,
             zoom: 1.0,
             timing: Timing::default(),
+            mode: Mode::default(),
             seconds: default_seconds(),
             length: Length::default(),
             last_exercise: None,
@@ -116,6 +122,7 @@ mod tests {
         let c: Config = serde_json::from_str(old).expect("old config must still parse");
         assert_eq!(c.seconds, 120, "the chosen countdown length survives");
         assert_eq!(c.timing, Timing::Forward, "and it gains forward timing");
+        assert_eq!(c.mode, Mode::Passage, "and it gains passage mode");
         assert_eq!(c.length, Length::Standard);
         assert!(c.last_exercise.is_none());
     }

@@ -5,11 +5,16 @@
 mod analysis;
 mod app;
 mod catalogue;
+mod clock;
 mod config;
 mod drill;
 mod git_update;
+mod kpi;
 mod library;
 mod reinforce;
+mod session;
+mod strict;
+mod wordbag;
 
 use eframe::egui;
 

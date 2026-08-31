@@ -13,7 +13,7 @@
 //! they are the units the reinforcement drills are built from.
 
 use crate::config::Config;
-use crate::drill::Drill;
+use crate::session::RunInput;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -281,19 +281,23 @@ fn rank(
     out
 }
 
-/// Read a finished (or in-flight) drill and produce its diagnosis.
-pub fn analyse(drill: &Drill) -> RunReport {
-    let seg = segment(&drill.target);
+/// Read a finished (or in-flight) run — from any exercise mode — and produce
+/// its diagnosis. The mode hands over a [`RunInput`]: a flat character target,
+/// the keystroke events indexed into it, and the totals the events alone
+/// cannot carry. Segmentation, attribution and ranking neither know nor care
+/// whether the run was a passage, a word bag or a sudden death.
+pub fn analyse(run: RunInput) -> RunReport {
+    let seg = segment(run.target);
     let mut keys: BTreeMap<String, Stat> = BTreeMap::new();
     let mut clusters: BTreeMap<String, Stat> = BTreeMap::new();
     let mut gaps: Vec<f64> = Vec::new();
     let mut error_seconds: Vec<f64> = Vec::new();
     let mut confusions: BTreeMap<(char, char), usize> = BTreeMap::new();
 
-    let secs = drill.elapsed().as_secs_f64().ceil().max(1.0) as usize;
+    let secs = run.elapsed.as_secs_f64().ceil().max(1.0) as usize;
     let mut correct_per_second = vec![0.0f64; secs];
 
-    for ev in &drill.events {
+    for ev in run.events {
         let gap_ms = ev.gap.map(|g| g.as_secs_f64() * 1000.0);
         if let Some(g) = gap_ms {
             gaps.push(g);
@@ -336,9 +340,9 @@ pub fn analyse(drill: &Drill) -> RunReport {
         keys,
         clusters,
         baseline_ms: median(&mut gaps),
-        mistakes_made: drill.mistakes_made(),
-        mistakes_left: drill.wrong_chars(),
-        backspaces: drill.backspaces,
+        mistakes_made: run.events.iter().filter(|e| !e.correct).count(),
+        mistakes_left: run.mistakes_left,
+        backspaces: run.backspaces,
         pace: correct_per_second
             .into_iter()
             .map(|c| c / 5.0 * 60.0)
@@ -477,6 +481,7 @@ pub fn syllables(word: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::drill::{Drill, Timing};
+    use crate::kpi::Kpis;
 
     fn run(target: &str, typed: &str) -> Drill {
         let mut d = Drill::new(target, Timing::Forward);
@@ -484,6 +489,16 @@ mod tests {
             d.push(c);
         }
         d
+    }
+
+    fn input(d: &Drill) -> RunInput<'_> {
+        RunInput {
+            target: &d.target,
+            events: &d.events,
+            elapsed: d.elapsed(),
+            mistakes_left: d.wrong_chars(),
+            backspaces: d.backspaces,
+        }
     }
 
     #[test]
@@ -524,7 +539,7 @@ mod tests {
     #[test]
     fn errors_are_attributed_to_the_key_that_failed() {
         let d = run("winter", "wonter");
-        let r = analyse(&d);
+        let r = analyse(input(&d));
         assert_eq!(r.keys["i"].errors, 1.0);
         assert_eq!(r.keys["w"].errors, 0.0);
     }
@@ -532,7 +547,7 @@ mod tests {
     #[test]
     fn errors_are_attributed_to_the_syllable_that_failed() {
         let d = run("window", "windaw");
-        let r = analyse(&d);
+        let r = analyse(input(&d));
         assert_eq!(r.clusters["dow"].errors, 1.0);
         assert_eq!(r.clusters["win"].errors, 0.0);
     }
@@ -551,7 +566,7 @@ mod tests {
         assert_eq!(d.wrong_chars(), 0);
         // ...diagnosis does not.
         assert_eq!(d.mistakes_made(), 1);
-        let r = analyse(&d);
+        let r = analyse(input(&d));
         assert_eq!(r.keys["i"].errors, 1.0);
         assert_eq!(r.mistakes_left, 0);
         assert_eq!(r.backspaces, 1);
@@ -560,7 +575,7 @@ mod tests {
     #[test]
     fn a_repeated_substitution_is_named() {
         let d = run("winter winter", "wonter wonter");
-        let r = analyse(&d);
+        let r = analyse(input(&d));
         assert_eq!(r.confusions[0], ('i', 'o', 2));
     }
 
@@ -597,19 +612,19 @@ mod tests {
             "the quick brown fox jumps over it",
             "the quick brown fox jumps over it",
         );
-        let r = analyse(&d);
+        let r = analyse(input(&d));
         assert!(r.weaknesses(5).is_empty());
     }
 
     #[test]
     fn profile_decays_old_evidence_and_prunes_what_is_fixed() {
         let mut p = Profile::default();
-        let bad = analyse(&run("window", "windaw"));
+        let bad = analyse(input(&run("window", "windaw")));
         p.absorb(&bad);
         let first = p.clusters["dow"].errors;
         assert!(first > 0.0);
 
-        let clean = analyse(&run("window", "window"));
+        let clean = analyse(input(&run("window", "window")));
         for _ in 0..12 {
             p.absorb(&clean);
         }
@@ -621,7 +636,7 @@ mod tests {
     #[test]
     fn pace_trace_has_one_bucket_per_second_of_the_run() {
         let d = run("hello", "hello");
-        let r = analyse(&d);
+        let r = analyse(input(&d));
         assert!(!r.pace.is_empty());
         assert!(r.pace.iter().all(|v| v.is_finite()));
     }

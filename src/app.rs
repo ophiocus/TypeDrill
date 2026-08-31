@@ -1,9 +1,11 @@
 use crate::analysis::{self, Profile, RunReport, Weak};
 use crate::config::{Config, Length};
-use crate::drill::{CharState, Drill, Phase, Timing};
+use crate::drill::{CharState, Phase, Timing};
 use crate::git_update::{UpdateAvailable, UpdateState};
+use crate::kpi::Kpis;
 use crate::library::{self, Attempt, Library, Origin};
 use crate::reinforce;
+use crate::session::{Mode, Session};
 use eframe::egui;
 use std::sync::mpsc;
 
@@ -14,14 +16,15 @@ use std::sync::mpsc;
 const MIN_EVENTS_TO_LEARN: usize = 12;
 
 /// What the results screen has to say about the run that just finished, once
-/// it has been compared against the stored history for the same exercise.
+/// it has been compared against the stored history for the same exercise —
+/// within the same mode, because a word bag and a passage are different work.
 #[derive(Debug, Clone, Copy, Default)]
 struct Verdict {
-    /// Best completed time on this exercise *before* this run.
+    /// Best completed time on this exercise, in this mode, *before* this run.
     previous_best: Option<f64>,
-    /// This run finished the whole passage.
+    /// This run finished the whole target.
     completed: bool,
-    /// This run is the new record.
+    /// This run is the new record for its mode.
     is_record: bool,
     /// Seconds saved against the previous best. Negative means slower.
     delta: Option<f64>,
@@ -31,13 +34,13 @@ pub struct TypedrillApp {
     pub config: Config,
     pub status: Option<String>,
 
-    // Drill state.
-    drill: Drill,
+    // Run state.
+    session: Session,
     library: Library,
     /// Id of the exercise on screen. Always a real entry in the library.
     current: String,
-    /// Buffer the text field writes into; diffed against `drill.typed` so the
-    /// drill sees keystrokes rather than whole-string replacements.
+    /// Buffer the text field writes into; diffed against the session's echo
+    /// so every mode sees keystrokes rather than whole-string replacements.
     input: String,
     focus_requested: bool,
 
@@ -83,12 +86,12 @@ impl TypedrillApp {
             .get(&current)
             .map(|e| e.text.clone())
             .unwrap_or_default();
-        let timing = config.timing;
+        let session = Session::start(config.mode, &text, config.timing, library::now_secs());
 
         Self {
             config,
             status: None,
-            drill: Drill::new(&text, timing),
+            session,
             library,
             current,
             input: String::new(),
@@ -108,7 +111,9 @@ impl TypedrillApp {
         self.library.get(&self.current)
     }
 
-    /// Load an exercise out of the library and start it from the top.
+    /// Load an exercise out of the library and start it from the top in the
+    /// currently configured mode. The seed varies presentation order for
+    /// modes that shuffle; the work itself never changes.
     fn open(&mut self, id: &str) {
         let Some(ex) = self.library.get(id) else {
             self.status = Some(format!("Exercise {id} is not in the library."));
@@ -116,7 +121,12 @@ impl TypedrillApp {
         };
         let text = ex.text.clone();
         self.current = id.to_string();
-        self.drill = Drill::new(&text, self.config.timing);
+        self.session = Session::start(
+            self.config.mode,
+            &text,
+            self.config.timing,
+            library::now_secs(),
+        );
         self.input.clear();
         self.focus_requested = false;
         self.report = None;
@@ -182,93 +192,94 @@ impl TypedrillApp {
     }
 
     /// Analyse the finished run exactly once: fold it into the profile, and
-    /// write the attempt into the exercise's own history.
+    /// write the attempt into the exercise's own history. Mode-agnostic —
+    /// weak spots are learned from word bags and sudden deaths exactly as
+    /// from passages, because every mode logs the same keystroke events.
     fn diagnose_if_finished(&mut self) {
-        if self.drill.phase != Phase::Finished || self.report.is_some() {
+        if self.session.kpis().phase() != Phase::Finished || self.report.is_some() {
             return;
         }
-        let report = analysis::analyse(&self.drill);
-        let worth_keeping = self.drill.completed || self.drill.events.len() >= MIN_EVENTS_TO_LEARN;
+        let report = analysis::analyse(self.session.run_input());
+        let k = self.session.kpis();
+        let events = self.session.run_input().events.len();
+        let worth_keeping = k.completed() || events >= MIN_EVENTS_TO_LEARN;
 
-        if self.drill.events.len() >= MIN_EVENTS_TO_LEARN {
+        if events >= MIN_EVENTS_TO_LEARN {
             self.profile.absorb(&report);
             self.profile.save();
         }
 
         if worth_keeping {
-            let seconds = self.drill.elapsed().as_secs_f64();
+            let seconds = k.elapsed().as_secs_f64();
+            let completed = k.completed();
             let attempt = Attempt {
                 at: library::now_secs(),
+                mode: self.session.mode(),
                 seconds,
-                completed: self.drill.completed,
-                net_wpm: self.drill.net_wpm(),
-                accuracy: self.drill.accuracy(),
-                errors: self.drill.wrong_chars(),
-                typed: self.drill.typed.len(),
+                completed,
+                net_wpm: k.net_wpm(),
+                accuracy: k.accuracy(),
+                errors: k.wrong_chars(),
+                typed: k.typed_chars(),
             };
             let previous_best = self.library.record(&self.current, attempt);
             self.library.save();
             self.verdict = Verdict {
                 previous_best,
-                completed: self.drill.completed,
-                is_record: self.drill.completed && previous_best.is_none_or(|b| seconds < b),
-                delta: previous_best
-                    .filter(|_| self.drill.completed)
-                    .map(|b| b - seconds),
+                completed,
+                is_record: completed && previous_best.is_none_or(|b| seconds < b),
+                delta: previous_best.filter(|_| completed).map(|b| b - seconds),
             };
         }
 
         self.report = Some(report);
     }
 
-    /// Translate the raw text-field contents into drill keystrokes.
+    /// Translate the raw text-field contents into session keystrokes. The
+    /// session's echo is the contract: after the diff is fed in, the field is
+    /// reset to whatever the session says it should hold — which is how one
+    /// text field drives a passage (echoes everything) and a word bag
+    /// (clears on every reveal) without either knowing about the other.
     fn sync_input(&mut self) {
         let typed_now: Vec<char> = self.input.chars().collect();
-        let have = self.drill.typed.len();
+        let echo: Vec<char> = self.session.echo().chars().collect();
 
-        if typed_now.len() < have {
-            for _ in 0..(have - typed_now.len()) {
-                self.drill.backspace();
+        if typed_now.len() < echo.len() {
+            for _ in 0..(echo.len() - typed_now.len()) {
+                self.session.backspace();
             }
-        } else if typed_now.len() > have {
-            for c in typed_now[have..].iter() {
-                self.drill.push(*c);
+        } else if typed_now.len() > echo.len() {
+            for c in typed_now[echo.len()..].iter() {
+                self.session.push(*c);
             }
         }
 
-        // The drill caps at passage length; keep the field in step so a
-        // finished run cannot accumulate invisible characters.
-        if self.drill.typed.len() != self.input.chars().count() {
-            self.input = self.drill.typed.iter().collect();
+        let echo_after = self.session.echo();
+        if echo_after != self.input {
+            self.input = echo_after;
         }
     }
 
-    fn passage_view(&self, ui: &mut egui::Ui) {
-        let states = self.drill.states();
-        let cursor = self.drill.typed.len();
+    /// The classic passage rendering: the full target, coloured by verdict,
+    /// with the cursor underlined. Used by every mode whose target is read as
+    /// a line of text.
+    fn passage_view(
+        &self,
+        ui: &mut egui::Ui,
+        target: &[char],
+        states: &[CharState],
+        cursor: usize,
+        finished: bool,
+    ) {
         let pending = ui.visuals().weak_text_color();
         let link = ui.visuals().hyperlink_color;
-        let correct = if self.config.dark_mode {
-            egui::Color32::from_rgb(126, 217, 163)
-        } else {
-            egui::Color32::from_rgb(21, 115, 71)
-        };
-        let wrong_bg = if self.config.dark_mode {
-            egui::Color32::from_rgb(112, 34, 34)
-        } else {
-            egui::Color32::from_rgb(250, 205, 205)
-        };
-        let wrong_fg = if self.config.dark_mode {
-            egui::Color32::from_rgb(255, 190, 190)
-        } else {
-            egui::Color32::from_rgb(140, 20, 20)
-        };
+        let (correct, wrong_bg, wrong_fg) = self.verdict_colors();
 
         let mut job = egui::text::LayoutJob::default();
         job.wrap.max_width = ui.available_width();
         let font = egui::FontId::monospace(19.0);
 
-        for (i, ch) in self.drill.target.iter().enumerate() {
+        for (i, ch) in target.iter().enumerate() {
             let mut fmt = egui::TextFormat {
                 font_id: font.clone(),
                 color: pending,
@@ -283,13 +294,115 @@ impl TypedrillApp {
                 CharState::Pending => {}
             }
             // Mark the current position so the eye can find it.
-            if i == cursor && self.drill.phase != Phase::Finished {
+            if i == cursor && !finished {
                 fmt.underline = egui::Stroke::new(2.0, link);
             }
             job.append(&ch.to_string(), 0.0, fmt);
         }
 
         ui.label(job);
+    }
+
+    /// The word-bag rendering: one word, big, coloured per character, with
+    /// the position and the next word previewed underneath. No read-ahead by
+    /// design — the eyes get the motor run and nothing else.
+    fn wordbag_view(&self, ui: &mut egui::Ui, bag: &crate::wordbag::WordBag) {
+        let weak = ui.visuals().weak_text_color();
+        let link = ui.visuals().hyperlink_color;
+        let (correct, wrong_bg, wrong_fg) = self.verdict_colors();
+
+        ui.vertical_centered(|ui| {
+            ui.add_space(10.0);
+            match bag.current_word() {
+                Some(word) => {
+                    let states = bag.states();
+                    let cursor = bag.echo().chars().count();
+                    let mut job = egui::text::LayoutJob::default();
+                    let font = egui::FontId::monospace(46.0);
+                    for (i, ch) in word.chars().enumerate() {
+                        let mut fmt = egui::TextFormat {
+                            font_id: font.clone(),
+                            color: ui.visuals().strong_text_color(),
+                            ..Default::default()
+                        };
+                        match states[i] {
+                            CharState::Correct => fmt.color = correct,
+                            CharState::Wrong => {
+                                fmt.color = wrong_fg;
+                                fmt.background = wrong_bg;
+                            }
+                            CharState::Pending => {}
+                        }
+                        if i == cursor {
+                            fmt.underline = egui::Stroke::new(3.0, link);
+                        }
+                        job.append(&ch.to_string(), 0.0, fmt);
+                    }
+                    ui.label(job);
+
+                    ui.add_space(6.0);
+                    let mut line = format!("word {} of {}", bag.word_index() + 1, bag.word_count());
+                    if let Some(next) = bag.next_word() {
+                        line.push_str(&format!("   ·   up next: {next}"));
+                    } else {
+                        line.push_str("   ·   last one");
+                    }
+                    ui.label(egui::RichText::new(line).small().color(weak));
+                }
+                None => {
+                    ui.label(
+                        egui::RichText::new("Bag empty.")
+                            .font(egui::FontId::proportional(24.0))
+                            .color(weak),
+                    );
+                }
+            }
+            ui.add_space(10.0);
+        });
+    }
+
+    fn verdict_colors(&self) -> (egui::Color32, egui::Color32, egui::Color32) {
+        if self.config.dark_mode {
+            (
+                egui::Color32::from_rgb(126, 217, 163),
+                egui::Color32::from_rgb(112, 34, 34),
+                egui::Color32::from_rgb(255, 190, 190),
+            )
+        } else {
+            (
+                egui::Color32::from_rgb(21, 115, 71),
+                egui::Color32::from_rgb(250, 205, 205),
+                egui::Color32::from_rgb(140, 20, 20),
+            )
+        }
+    }
+
+    /// The target area, dispatched by mode. This match and the one in
+    /// `Session` are the only places that know which modes exist.
+    fn target_view(&self, ui: &mut egui::Ui) {
+        match &self.session {
+            Session::Passage(d) => {
+                self.passage_view(
+                    ui,
+                    &d.target,
+                    &d.states(),
+                    d.typed.len(),
+                    d.phase == Phase::Finished,
+                );
+            }
+            Session::SuddenDeath(s) => {
+                self.passage_view(
+                    ui,
+                    s.target(),
+                    &s.states(),
+                    s.typed_len(),
+                    s.phase() == Phase::Finished,
+                );
+            }
+            Session::WordBag(b) => {
+                self.wordbag_view(ui, b);
+            }
+        }
     }
 
     fn stats_row(&self, ui: &mut egui::Ui) {
@@ -311,13 +424,14 @@ impl TypedrillApp {
             });
         }
 
-        let elapsed = self.drill.elapsed().as_secs_f64();
+        let k = self.session.kpis();
+        let elapsed = k.elapsed().as_secs_f64();
 
         ui.horizontal(|ui| {
             // The headline number depends on how the run is being timed. In
             // forward timing the clock counts up and the total is the score;
             // in countdown timing what matters is what is left.
-            match self.drill.remaining() {
+            match k.remaining() {
                 None => metric(ui, "ELAPSED", format!("{elapsed:.1}s"), &big, &small, weak),
                 Some(left) => metric(
                     ui,
@@ -332,7 +446,7 @@ impl TypedrillApp {
             metric(
                 ui,
                 "TYPED",
-                format!("{}/{}", self.drill.typed.len(), self.drill.target.len()),
+                format!("{}/{}", k.typed_chars(), k.target_chars()),
                 &big,
                 &small,
                 weak,
@@ -341,7 +455,7 @@ impl TypedrillApp {
             metric(
                 ui,
                 "NET WPM",
-                format!("{:.0}", self.drill.net_wpm()),
+                format!("{:.0}", k.net_wpm()),
                 &big,
                 &small,
                 weak,
@@ -350,7 +464,7 @@ impl TypedrillApp {
             metric(
                 ui,
                 "ACCURACY",
-                format!("{:.0}%", self.drill.accuracy()),
+                format!("{:.0}%", k.accuracy()),
                 &big,
                 &small,
                 weak,
@@ -359,7 +473,7 @@ impl TypedrillApp {
             metric(
                 ui,
                 "ERRORS",
-                format!("{}", self.drill.wrong_chars()),
+                format!("{}", k.wrong_chars()),
                 &big,
                 &small,
                 weak,
@@ -367,15 +481,15 @@ impl TypedrillApp {
             ui.add_space(28.0);
             let best = self
                 .current_exercise()
-                .and_then(|e| e.best())
+                .and_then(|e| e.best_for(self.session.mode()))
                 .map(|a| library::format_time(a.seconds))
                 .unwrap_or_else(|| "--".into());
             metric(ui, "YOUR BEST", best, &big, &small, weak);
         });
 
-        if self.drill.phase != Phase::Finished {
+        if k.phase() != Phase::Finished {
             ui.add_space(8.0);
-            let bar = egui::ProgressBar::new(self.drill.progress()).desired_height(6.0);
+            let bar = egui::ProgressBar::new(k.progress()).desired_height(6.0);
             ui.add(bar);
             // This line always renders in forward mode, with pre-start text
             // before the projection exists. Popping into existence on the
@@ -383,22 +497,18 @@ impl TypedrillApp {
             // at the worst possible moment (and shifted every auto ID below
             // it, which is what used to knock focus out of the input field).
             if self.config.timing.is_forward() {
-                let line = match self.drill.projected_total() {
+                let line = match self.session.projected_total() {
                     Some(p) => format!(
-                        "{} characters to go — on this pace the passage finishes around {}.",
-                        self.drill.remaining_chars(),
+                        "{} characters to go — on this pace the run finishes around {}.",
+                        k.remaining_chars(),
                         library::format_time(p.as_secs_f64())
                     ),
                     None => format!(
                         "{} characters. The clock starts on your first keystroke.",
-                        self.drill.remaining_chars()
+                        k.remaining_chars()
                     ),
                 };
-                ui.label(
-                    egui::RichText::new(line)
-                        .small()
-                        .color(ui.visuals().weak_text_color()),
-                );
+                ui.label(egui::RichText::new(line).small().color(weak));
             }
         }
     }
@@ -514,9 +624,10 @@ impl TypedrillApp {
 
     /// The headline of the results screen. In forward timing that is the
     /// completion time measured against your own previous best on this exact
-    /// text — the only comparison that means anything.
+    /// text in this exact mode — the only comparison that means anything.
     fn scoreline(&self, ui: &mut egui::Ui) {
-        let seconds = self.drill.elapsed().as_secs_f64();
+        let k = self.session.kpis();
+        let seconds = k.elapsed().as_secs_f64();
         let weak = ui.visuals().weak_text_color();
 
         if self.verdict.completed {
@@ -525,17 +636,18 @@ impl TypedrillApp {
                     .font(egui::FontId::proportional(48.0))
                     .strong(),
             );
+            let mode = self.session.mode().label().to_lowercase();
             let line = match (self.verdict.is_record, self.verdict.delta) {
                 (true, None) => {
-                    "First completion of this exercise. That is the time to beat.".to_string()
+                    format!("First {mode} completion of this exercise. That is the time to beat.")
                 }
                 (true, Some(d)) => format!(
-                    "New best — {} faster than your previous {}.",
+                    "New {mode} best — {} faster than your previous {}.",
                     library::format_time(d.abs()),
                     library::format_time(self.verdict.previous_best.unwrap_or_default())
                 ),
                 (false, Some(d)) => format!(
-                    "{} slower than your best of {}.",
+                    "{} slower than your {mode} best of {}.",
                     library::format_time(d.abs()),
                     library::format_time(self.verdict.previous_best.unwrap_or_default())
                 ),
@@ -545,34 +657,51 @@ impl TypedrillApp {
         } else {
             // No completion time, so the rate is the only honest headline.
             ui.label(
-                egui::RichText::new(format!("{:.0} net WPM", self.drill.net_wpm()))
+                egui::RichText::new(format!("{:.0} net WPM", k.net_wpm()))
                     .font(egui::FontId::proportional(44.0))
                     .strong(),
             );
-            ui.label(
-                egui::RichText::new(format!(
+            let ended = if let Session::SuddenDeath(s) = &self.session {
+                if let Some(at) = s.died_at {
+                    format!(
+                        "A wrong key ended the run at character {} of {}, after {}.",
+                        at + 1,
+                        k.target_chars(),
+                        library::format_time(seconds)
+                    )
+                } else {
+                    String::new()
+                }
+            } else {
+                String::new()
+            };
+            let line = if ended.is_empty() {
+                format!(
                     "Run ended at {} of {} characters, after {}. No completion time recorded.",
-                    self.drill.typed.len(),
-                    self.drill.target.len(),
+                    k.typed_chars(),
+                    k.target_chars(),
                     library::format_time(seconds)
-                ))
-                .color(weak),
-            );
+                )
+            } else {
+                ended
+            };
+            ui.label(egui::RichText::new(line).color(weak));
         }
 
         ui.label(format!(
             "{:.1}% accuracy  ·  {} correct, {} incorrect  ·  {:.0} net WPM, {:.0} gross",
-            self.drill.accuracy(),
-            self.drill.correct_chars(),
-            self.drill.wrong_chars(),
-            self.drill.net_wpm(),
-            self.drill.gross_wpm(),
+            k.accuracy(),
+            k.correct_chars(),
+            k.wrong_chars(),
+            k.net_wpm(),
+            k.gross_wpm(),
         ));
     }
 
     fn results(&self, ui: &mut egui::Ui, r: &RunReport) {
         ui.add_space(6.0);
         self.scoreline(ui);
+        let k = self.session.kpis();
 
         // The score forgives a fixed mistake. The clock does not, and neither
         // does the training profile — so the difference is worth naming.
@@ -594,9 +723,9 @@ impl TypedrillApp {
             );
         }
         ui.add_space(4.0);
-        let verdict = if self.drill.net_wpm() >= 50.0 && self.drill.accuracy() >= 95.0 {
+        let verdict = if k.net_wpm() >= 50.0 && k.accuracy() >= 95.0 {
             "Comfortably above the bar most assessments set."
-        } else if self.drill.net_wpm() >= 40.0 && self.drill.accuracy() >= 90.0 {
+        } else if k.net_wpm() >= 40.0 && k.accuracy() >= 90.0 {
             "Around the usual pass mark. Worth another run to build margin."
         } else {
             "Below the usual pass mark. Accuracy first — errors cost more than pace."
@@ -604,7 +733,8 @@ impl TypedrillApp {
         ui.label(egui::RichText::new(verdict).color(ui.visuals().weak_text_color()));
 
         // Every previous run of this same text, so improvement is visible
-        // without leaving the screen.
+        // without leaving the screen. Mode is a column, not a filter: seeing
+        // your passage times next to your word-bag times is information.
         if let Some(ex) = self.current_exercise() {
             let mut history: Vec<&Attempt> = ex.attempts.iter().rev().take(6).collect();
             history.reverse();
@@ -612,7 +742,7 @@ impl TypedrillApp {
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Recent runs of this exercise").strong());
                 egui::Grid::new("attempt_history")
-                    .num_columns(4)
+                    .num_columns(5)
                     .striped(true)
                     .spacing([16.0, 3.0])
                     .show(ui, |ui| {
@@ -625,6 +755,11 @@ impl TypedrillApp {
                                     .font(egui::FontId::monospace(14.0))
                                     .color(ui.visuals().weak_text_color())
                             });
+                            ui.label(
+                                egui::RichText::new(a.mode.label().to_lowercase())
+                                    .small()
+                                    .color(ui.visuals().weak_text_color()),
+                            );
                             ui.label(format!("{:.0} wpm", a.net_wpm));
                             ui.label(format!("{:.0}%", a.accuracy));
                             ui.label(
@@ -688,12 +823,15 @@ impl TypedrillApp {
     fn library_ui(&self, ui: &mut egui::Ui) -> Option<String> {
         let mut requested: Option<String> = None;
         let weak = ui.visuals().weak_text_color();
+        let mode = self.config.mode;
 
         ui.label(
-            egui::RichText::new(
+            egui::RichText::new(format!(
                 "Every exercise is stored with its text and its times. Run one again and the \
-                 comparison is exact, because it is the same text.",
-            )
+                 comparison is exact, because it is the same text. Times shown are for the \
+                 current mode ({}).",
+                mode.label().to_lowercase()
+            ))
             .small()
             .color(weak),
         );
@@ -728,7 +866,7 @@ impl TypedrillApp {
                         ui.label(title);
                         ui.label(egui::RichText::new(&ex.focus).small().color(weak));
                         ui.label(
-                            egui::RichText::new(match ex.best() {
+                            egui::RichText::new(match ex.best_for(mode) {
                                 Some(a) => format!("best {}", library::format_time(a.seconds)),
                                 None => "no time yet".to_string(),
                             })
@@ -764,23 +902,28 @@ impl TypedrillApp {
             ui.heading("TypeDrill");
             return;
         };
-        ui.heading(&ex.title);
+        let mode = self.session.mode();
+        ui.heading(format!("{} — {}", ex.title, mode.label()));
         ui.label(egui::RichText::new(&ex.focus).color(weak));
 
         let mut line = format!(
-            "{}  ·  {} characters  ·  {}",
+            "{}  ·  {}  ·  {}",
             ex.origin.label(),
-            ex.chars(),
+            mode.blurb(),
             self.config.timing.label()
         );
-        match ex.best() {
+        match ex.best_for(mode) {
             Some(a) => line.push_str(&format!(
                 "  ·  best {} over {} completion{}",
                 library::format_time(a.seconds),
-                ex.completions(),
-                if ex.completions() == 1 { "" } else { "s" }
+                ex.completions_for(mode),
+                if ex.completions_for(mode) == 1 {
+                    ""
+                } else {
+                    "s"
+                }
             )),
-            None => line.push_str("  ·  not completed yet"),
+            None => line.push_str("  ·  not completed yet in this mode"),
         }
         ui.label(egui::RichText::new(line).small().color(weak));
     }
@@ -790,10 +933,10 @@ impl eframe::App for TypedrillApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // The clock has to repaint without input events — counting up as much
         // as counting down.
-        if self.drill.phase == Phase::Running {
+        if self.session.kpis().phase() == Phase::Running {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
-        self.drill.tick();
+        self.session.tick();
         self.diagnose_if_finished();
 
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
@@ -852,12 +995,32 @@ impl eframe::App for TypedrillApp {
                         ui.close_menu();
                     }
                 });
+                ui.menu_button("Mode", |ui| {
+                    let mut chosen: Option<Mode> = None;
+                    for m in Mode::ALL {
+                        if ui.radio(self.config.mode == m, m.label()).clicked() {
+                            chosen = Some(m);
+                        }
+                        ui.label(
+                            egui::RichText::new(m.blurb())
+                                .small()
+                                .color(ui.visuals().weak_text_color()),
+                        );
+                        ui.add_space(4.0);
+                    }
+                    if let Some(m) = chosen {
+                        self.config.mode = m;
+                        self.config.save();
+                        self.restart();
+                        ui.close_menu();
+                    }
+                });
                 ui.menu_button("Timing", |ui| {
                     let mut chosen: Option<Timing> = None;
                     if ui
                         .radio(
                             self.config.timing.is_forward(),
-                            "Forward — finish the passage",
+                            "Forward — finish the exercise",
                         )
                         .clicked()
                     {
@@ -969,16 +1132,16 @@ impl eframe::App for TypedrillApp {
                 ui.add_space(10.0);
 
                 egui::ScrollArea::vertical()
-                    .id_source("passage")
-                    .max_height(220.0)
+                    .id_source("target")
+                    .max_height(240.0)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        self.passage_view(ui);
+                        self.target_view(ui);
                     });
 
                 ui.add_space(14.0);
 
-                if self.drill.phase == Phase::Finished {
+                if self.session.kpis().phase() == Phase::Finished {
                     if let Some(r) = self.report.clone() {
                         self.results(ui, &r);
                     }
@@ -1025,11 +1188,11 @@ impl eframe::App for TypedrillApp {
                     if field.changed() {
                         self.sync_input();
                     }
-                    if self.drill.phase == Phase::Running {
+                    if self.session.kpis().phase() == Phase::Running {
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             if ui.button("Stop this run").clicked() {
-                                self.drill.stop();
+                                self.session.stop();
                             }
                             ui.label(
                                 egui::RichText::new(

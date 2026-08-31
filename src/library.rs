@@ -19,6 +19,7 @@
 
 use crate::catalogue::{self, Group};
 use crate::config::Config;
+use crate::session::Mode;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -63,6 +64,12 @@ impl Origin {
 pub struct Attempt {
     /// Unix seconds. Zero if the clock was unreadable, which is not fatal.
     pub at: u64,
+    /// Which exercise mode produced this attempt. Times are only comparable
+    /// within a mode — a word bag skips every space a passage copy types —
+    /// so records are tracked per mode. Attempts recorded before modes
+    /// existed were all passage copies, which is what the default says.
+    #[serde(default)]
+    pub mode: Mode,
     pub seconds: f64,
     pub completed: bool,
     pub net_wpm: f64,
@@ -95,11 +102,12 @@ impl Exercise {
         self.attempts.len()
     }
 
-    /// Fastest completed run. Incomplete runs never hold a record.
-    pub fn best(&self) -> Option<&Attempt> {
+    /// Fastest completed run in the given mode. Incomplete runs never hold
+    /// a record, and neither does another mode's run: the work differs.
+    pub fn best_for(&self, mode: Mode) -> Option<&Attempt> {
         self.attempts
             .iter()
-            .filter(|a| a.completed)
+            .filter(|a| a.completed && a.mode == mode)
             .min_by(|a, b| a.seconds.total_cmp(&b.seconds))
     }
 
@@ -107,8 +115,11 @@ impl Exercise {
         self.attempts.last()
     }
 
-    pub fn completions(&self) -> usize {
-        self.attempts.iter().filter(|a| a.completed).count()
+    pub fn completions_for(&self, mode: Mode) -> usize {
+        self.attempts
+            .iter()
+            .filter(|a| a.completed && a.mode == mode)
+            .count()
     }
 }
 
@@ -243,12 +254,12 @@ impl Library {
         id
     }
 
-    /// Record one attempt. Returns the personal best *before* this attempt,
-    /// so the caller can say "1.8 seconds off your record" without having to
-    /// snapshot anything itself.
+    /// Record one attempt. Returns the personal best *in that attempt's
+    /// mode* from before this attempt, so the caller can say "1.8 seconds
+    /// off your record" without snapshotting anything itself.
     pub fn record(&mut self, id: &str, attempt: Attempt) -> Option<f64> {
         let ex = self.exercises.iter_mut().find(|e| e.id == id)?;
-        let previous_best = ex.best().map(|a| a.seconds);
+        let previous_best = ex.best_for(attempt.mode).map(|a| a.seconds);
         ex.attempts.push(attempt);
         previous_best
     }
@@ -329,6 +340,7 @@ mod tests {
     fn attempt(seconds: f64, completed: bool) -> Attempt {
         Attempt {
             at: 1_700_000_000,
+            mode: Mode::Passage,
             seconds,
             completed,
             net_wpm: 50.0,
@@ -396,7 +408,7 @@ mod tests {
         back.sync_catalogue();
         let ex = back.get(&id).expect("generated drill did not survive");
         assert_eq!(ex.text, "dow dow dow dow");
-        assert_eq!(ex.best().unwrap().seconds, 31.5);
+        assert_eq!(ex.best_for(Mode::Passage).unwrap().seconds, 31.5);
     }
 
     #[test]
@@ -407,8 +419,8 @@ mod tests {
         lib.record(&id, attempt(5.0, false)); // bailed out after five seconds
         let ex = lib.get(&id).unwrap();
         assert_eq!(ex.runs(), 2);
-        assert_eq!(ex.completions(), 1);
-        assert_eq!(ex.best().unwrap().seconds, 90.0);
+        assert_eq!(ex.completions_for(Mode::Passage), 1);
+        assert_eq!(ex.best_for(Mode::Passage).unwrap().seconds, 90.0);
     }
 
     #[test]
@@ -418,7 +430,14 @@ mod tests {
         assert_eq!(lib.record(&id, attempt(60.0, true)), None);
         assert_eq!(lib.record(&id, attempt(55.0, true)), Some(60.0));
         assert_eq!(lib.record(&id, attempt(58.0, true)), Some(55.0));
-        assert_eq!(lib.get(&id).unwrap().best().unwrap().seconds, 55.0);
+        assert_eq!(
+            lib.get(&id)
+                .unwrap()
+                .best_for(Mode::Passage)
+                .unwrap()
+                .seconds,
+            55.0
+        );
     }
 
     #[test]

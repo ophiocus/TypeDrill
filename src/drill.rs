@@ -1,6 +1,8 @@
-//! The typing drill itself: run state, timing, and scoring.
+//! Passage copy — the original exercise mode: copy a fixed text, corrections
+//! allowed, scored on the final state of every character.
 //!
-//! Scoring follows the convention used by standard typing assessments:
+//! Scoring follows the convention used by standard typing assessments, defined
+//! once for all modes in [`crate::kpi`]:
 //!   * a "word" is 5 characters, including spaces;
 //!   * gross WPM = (all typed chars / 5) / minutes elapsed;
 //!   * net WPM   = ((all typed chars - incorrect chars) / 5) / minutes elapsed;
@@ -20,31 +22,24 @@
 //! countdown, and a practice run that does not resemble the test is worth
 //! less on the day. It is a mode you choose, not the mode you live in.
 
+use crate::clock::RunClock;
+use crate::kpi::Kpis;
 use serde::{Deserialize, Serialize};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Length of a countdown run. One minute matches the assessments this
 /// practises for, so the scores stay directly comparable.
 pub const DEFAULT_SECONDS: u64 = 60;
 
-/// Characters per "word" under the standard WPM convention.
-const CHARS_PER_WORD: f64 = 5.0;
-
-/// Ceiling applied to the gap between two keystrokes before it is recorded.
-/// Without it, one pause to scratch your nose lands as a 4-second "latency"
-/// against whatever letter happened to be next, and that letter is then
-/// reported as a weakness forever. Anything above this is a break, not typing.
-pub const LATENCY_CAP: Duration = Duration::from_millis(1200);
-
 /// How a run is timed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Timing {
-    /// Count up. No limit; the run ends when the passage is finished and the
+    /// Count up. No limit; the run ends when the target is finished and the
     /// elapsed time is the result. The default, and where training happens.
     #[default]
     Forward,
     /// Count down from this many seconds, assessment style. The run ends when
-    /// the clock does, wherever in the passage that lands.
+    /// the clock does, wherever in the target that lands.
     Countdown(u64),
 }
 
@@ -62,7 +57,7 @@ impl Timing {
 
     pub fn label(self) -> String {
         match self {
-            Timing::Forward => "timed forward — finish the passage".to_string(),
+            Timing::Forward => "timed forward — finish the exercise".to_string(),
             Timing::Countdown(s) => format!("{s}-second countdown"),
         }
     }
@@ -74,11 +69,11 @@ pub enum Phase {
     Ready,
     /// Clock running.
     Running,
-    /// Passage completed, clock expired, or the run was stopped.
+    /// Target completed, clock expired, or the run was stopped.
     Finished,
 }
 
-/// Per-character verdict, used to colour the passage as it is typed.
+/// Per-character verdict, used to colour the target as it is typed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CharState {
     Pending,
@@ -92,7 +87,7 @@ pub enum CharState {
 /// thing worth training even when the final text is clean.
 #[derive(Debug, Clone)]
 pub struct Keystroke {
-    /// Position in the target passage this keystroke was aimed at.
+    /// Position in the target text this keystroke was aimed at.
     pub index: usize,
     /// The character that belonged there.
     pub expected: char,
@@ -100,8 +95,9 @@ pub struct Keystroke {
     pub typed: char,
     /// Time from the start of the run.
     pub at: Duration,
-    /// Time since the previous keystroke, capped at [`LATENCY_CAP`].
-    /// `None` for the very first one, which has nothing to measure against.
+    /// Time since the previous keystroke, capped at
+    /// [`crate::clock::LATENCY_CAP`]. `None` for the very first one, which
+    /// has nothing to measure against.
     pub gap: Option<Duration>,
     pub correct: bool,
 }
@@ -116,13 +112,7 @@ pub struct Drill {
     pub events: Vec<Keystroke>,
     /// How many times backspace was used.
     pub backspaces: usize,
-    /// Set on the first keystroke, not on screen load.
-    started: Option<Instant>,
-    /// Elapsed time of the previous keystroke, for gap measurement.
-    last_at: Option<Duration>,
-    /// Frozen elapsed time once the run finishes.
-    finished_elapsed: Option<Duration>,
-    pub timing: Timing,
+    clock: RunClock,
     /// True only when the whole passage was typed. A countdown that expires
     /// mid-passage, and a run stopped by hand, both leave this false — and an
     /// unfinished run has no completion time to record.
@@ -137,83 +127,33 @@ impl Drill {
             phase: Phase::Ready,
             events: Vec::new(),
             backspaces: 0,
-            started: None,
-            last_at: None,
-            finished_elapsed: None,
-            timing,
+            clock: RunClock::new(timing),
             completed: false,
         }
-    }
-
-    pub fn limit(&self) -> Option<Duration> {
-        self.timing.limit()
-    }
-
-    /// Seconds remaining in a countdown, clamped at zero. `None` in forward
-    /// timing, where there is nothing to run out of.
-    pub fn remaining(&self) -> Option<Duration> {
-        self.limit().map(|l| l.saturating_sub(self.elapsed()))
-    }
-
-    pub fn elapsed(&self) -> Duration {
-        match (self.finished_elapsed, self.started) {
-            (Some(d), _) => d,
-            (None, Some(t)) => t.elapsed(),
-            (None, None) => Duration::ZERO,
-        }
-    }
-
-    /// How far through the passage the typist is, 0.0 to 1.0.
-    pub fn progress(&self) -> f32 {
-        if self.target.is_empty() {
-            return 1.0;
-        }
-        (self.typed.len() as f32 / self.target.len() as f32).clamp(0.0, 1.0)
-    }
-
-    /// Characters still to type.
-    pub fn remaining_chars(&self) -> usize {
-        self.target.len().saturating_sub(self.typed.len())
-    }
-
-    /// Projected completion time at the current pace, for forward runs in
-    /// flight. Honest about being a projection: it assumes the rest of the
-    /// passage goes like the part already typed.
-    pub fn projected_total(&self) -> Option<Duration> {
-        if !self.timing.is_forward() || self.typed.is_empty() {
-            return None;
-        }
-        let done = self.progress() as f64;
-        if done <= 0.0 {
-            return None;
-        }
-        Some(Duration::from_secs_f64(self.elapsed().as_secs_f64() / done))
     }
 
     /// Call once per frame. Ends a countdown run when the clock runs out; a
     /// forward run has no clock to expire, so this does nothing to it.
     pub fn tick(&mut self) {
-        let Some(limit) = self.limit() else { return };
-        if self.phase == Phase::Running && self.elapsed() >= limit {
+        if self.phase == Phase::Running && self.clock.expired() {
             // Freeze at the limit rather than at whatever the frame happened
             // to catch, so a 60-second run always scores over 60 seconds.
-            let e = self.elapsed().min(limit);
-            self.end(e, false);
+            self.clock.freeze_now_capped();
+            self.end(false);
         }
     }
 
     /// Stop a run by hand. Recorded as an attempt, but never as a completion:
     /// giving up at 40% is history, not a time.
     pub fn stop(&mut self) {
-        let e = self.elapsed();
-        self.end(e, false);
+        self.clock.freeze_now_capped();
+        self.end(false);
     }
 
-    fn end(&mut self, elapsed: Duration, completed: bool) {
+    fn end(&mut self, completed: bool) {
         if self.phase == Phase::Finished {
             return;
         }
-        self.finished_elapsed = Some(elapsed);
         self.completed = completed;
         self.phase = Phase::Finished;
     }
@@ -223,17 +163,10 @@ impl Drill {
         if self.phase == Phase::Finished {
             return;
         }
-        if self.phase == Phase::Ready {
-            self.started = Some(Instant::now());
-            self.phase = Phase::Running;
-        }
+        self.phase = Phase::Running;
         let index = self.typed.len();
         if index < self.target.len() {
-            let at = self.elapsed();
-            let gap = self
-                .last_at
-                .map(|prev| at.saturating_sub(prev).min(LATENCY_CAP));
-            self.last_at = Some(at);
+            let (at, gap) = self.clock.keystroke();
             let expected = self.target[index];
             self.events.push(Keystroke {
                 index,
@@ -248,7 +181,8 @@ impl Drill {
         if self.typed.len() == self.target.len() {
             // The completion time is the moment the last character landed.
             let at = self.elapsed();
-            self.end(at, true);
+            self.clock.freeze(at);
+            self.end(true);
         }
     }
 
@@ -278,7 +212,38 @@ impl Drill {
             .collect()
     }
 
-    pub fn correct_chars(&self) -> usize {
+    /// Every wrong key pressed during the run, including ones backspaced away.
+    /// Always >= `wrong_chars`, and the gap between the two is the count of
+    /// mistakes that cost time without costing score. The shipping diagnosis
+    /// computes this from the event log itself; this helper serves the tests.
+    #[cfg(test)]
+    pub fn mistakes_made(&self) -> usize {
+        self.events.iter().filter(|e| !e.correct).count()
+    }
+}
+
+impl Kpis for Drill {
+    fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    fn completed(&self) -> bool {
+        self.completed
+    }
+
+    fn elapsed(&self) -> Duration {
+        self.clock.elapsed()
+    }
+
+    fn remaining(&self) -> Option<Duration> {
+        self.clock.remaining()
+    }
+
+    fn typed_chars(&self) -> usize {
+        self.typed.len()
+    }
+
+    fn correct_chars(&self) -> usize {
         self.typed
             .iter()
             .zip(self.target.iter())
@@ -286,41 +251,8 @@ impl Drill {
             .count()
     }
 
-    pub fn wrong_chars(&self) -> usize {
-        self.typed.len() - self.correct_chars()
-    }
-
-    /// Every wrong key pressed during the run, including ones backspaced away.
-    /// Always >= `wrong_chars`, and the gap between the two is the count of
-    /// mistakes that cost time without costing score.
-    pub fn mistakes_made(&self) -> usize {
-        self.events.iter().filter(|e| !e.correct).count()
-    }
-
-    /// Minutes elapsed, floored at a small value so an instant keystroke does
-    /// not divide by zero and report an absurd WPM.
-    fn minutes(&self) -> f64 {
-        (self.elapsed().as_secs_f64() / 60.0).max(1.0 / 600.0)
-    }
-
-    pub fn gross_wpm(&self) -> f64 {
-        (self.typed.len() as f64 / CHARS_PER_WORD) / self.minutes()
-    }
-
-    /// The rate number: gross WPM with incorrect characters removed. Still
-    /// worth reporting in forward timing, because it is what an assessment
-    /// would have said about the same run.
-    pub fn net_wpm(&self) -> f64 {
-        let net = (self.correct_chars() as f64) / CHARS_PER_WORD;
-        (net / self.minutes()).max(0.0)
-    }
-
-    /// Correct characters as a share of everything typed, 0-100.
-    pub fn accuracy(&self) -> f64 {
-        if self.typed.is_empty() {
-            return 100.0;
-        }
-        (self.correct_chars() as f64 / self.typed.len() as f64) * 100.0
+    fn target_chars(&self) -> usize {
+        self.target.len()
     }
 }
 
@@ -409,7 +341,6 @@ mod tests {
         let mut d = forward("a long passage that will not be finished");
         typed(&mut d, "a long");
         assert_eq!(d.remaining(), None);
-        assert_eq!(d.limit(), None);
         d.tick();
         assert_eq!(d.phase, Phase::Running, "forward timing must not expire");
     }
@@ -459,27 +390,6 @@ mod tests {
         typed(&mut d, "cd");
         assert_eq!(d.remaining_chars(), 0);
         assert!((d.progress() - 1.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn a_projection_needs_a_forward_run_that_has_actually_started() {
-        let mut c = countdown("abcdefgh", 60);
-        for ch in "abcd".chars() {
-            c.push(ch);
-        }
-        assert!(c.projected_total().is_none(), "countdowns do not project");
-
-        let mut f = forward("abcdefgh");
-        assert!(
-            f.projected_total().is_none(),
-            "nothing typed, nothing to project"
-        );
-        f.push('a');
-        let p = f.projected_total().expect("a started forward run projects");
-        assert!(
-            p >= f.elapsed(),
-            "the projection cannot be shorter than the time already spent"
-        );
     }
 
     #[test]

@@ -31,6 +31,31 @@ assessment style. It is kept because a real assessment *is* a countdown and a
 practice run that does not resemble the test is worth less on the day. It is a
 mode you choose, not the mode you live in.
 
+## Exercise modes
+
+Any exercise in the library can be run in any of three modes — the mode is a
+run style applied to the stored text, and records are kept **per mode**,
+because a word bag types no spaces and its times are not comparable to a
+passage's.
+
+- **Passage copy** — copy the text as written, corrections allowed. The
+  original exercise.
+- **Bag of words** — one word at a time in big type; type it correctly in
+  full to reveal the next. The word *set* is fixed per exercise so the work
+  is constant and times stay comparable; only the order shuffles per run, so
+  the hands cannot learn the sequence instead of the words. No read-ahead —
+  the eyes get the motor run and nothing else.
+- **Sudden death** — the first wrong keystroke ends the run where it
+  happened. Only a perfect copy completes. Accuracy discipline, distilled.
+
+Under the hood the KPIs are a trait: each mode implements the primitives
+(what was typed, what was correct, how long it took) and net WPM, gross WPM
+and accuracy are computed once, from those primitives, under the standard
+convention. A mode cannot have its own opinion about what a WPM is. The
+diagnosis is equally mode-agnostic — every mode logs the same keystroke
+events, so the weak-spot profile learns from word bags and sudden deaths
+exactly as it does from passages.
+
 ## Scoring
 
 The standard convention, so the rate numbers stay comparable to a real
@@ -177,7 +202,7 @@ you never actually attempted.
 
 ```
 cargo run           # debug, with a console for panics
-cargo test          # 60 tests: scoring, timing, diagnosis, library, catalogue
+cargo test          # 91 tests: scoring, timing, modes, diagnosis, library, catalogue
 cargo clippy --all-targets
 cargo build --release
 scripts/build_msi.ps1
